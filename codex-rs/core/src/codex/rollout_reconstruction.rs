@@ -9,27 +9,178 @@ pub(super) struct RolloutReconstruction {
     pub(super) reference_context_item: Option<TurnContextItem>,
 }
 
+// In-memory implementation of the reverse rollout source used by the current eager caller.
+// When reconstruction switches to lazy on-disk loading, the equivalent source should keep the
+// same "load older items on demand" contract, but page older rollout items from the session file
+// instead of cloning them out of an eagerly loaded `Vec<RolloutItem>`.
+//
+// `-1` is the newest rollout row that already existed when reconstruction state was created.
+// Older persisted rows are more negative, and any rows appended after startup will be `0`, `1`,
+// `2`, and so on. The future file-backed source should expose the same "read older items / replay
+// forward from this location" contract, but can back that location with an opaque file cursor
+// instead of an in-memory signed index.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct RolloutIndex(i64);
+
+#[derive(Clone, Debug)]
+struct InMemoryReverseRolloutSource {
+    rollout_items: Vec<RolloutItem>,
+    startup_rollout_len: i64,
+}
+
+impl InMemoryReverseRolloutSource {
+    fn new(rollout_items: Vec<RolloutItem>) -> Self {
+        let startup_rollout_len = match i64::try_from(rollout_items.len()) {
+            Ok(len) => len,
+            Err(_) => panic!("rollout length should fit in i64"),
+        };
+        Self {
+            rollout_items,
+            startup_rollout_len,
+        }
+    }
+
+    fn start_index(&self) -> RolloutIndex {
+        RolloutIndex(-self.startup_rollout_len)
+    }
+
+    fn end_index(&self) -> RolloutIndex {
+        let rollout_len = match i64::try_from(self.rollout_items.len()) {
+            Ok(len) => len,
+            Err(_) => panic!("rollout length should fit in i64"),
+        };
+        RolloutIndex(rollout_len - self.startup_rollout_len)
+    }
+
+    fn iter_forward_from(
+        &self,
+        start: RolloutIndex,
+    ) -> impl Iterator<Item = (RolloutIndex, &RolloutItem)> + '_ {
+        let start = self.actual_index_from_rollout_index(start);
+        self.rollout_items[start..]
+            .iter()
+            .enumerate()
+            .map(move |(offset, item)| {
+                let offset = match i64::try_from(offset) {
+                    Ok(offset) => offset,
+                    Err(_) => panic!("offset should fit in i64"),
+                };
+                (
+                    RolloutIndex(start as i64 + offset - self.startup_rollout_len),
+                    item,
+                )
+            })
+    }
+
+    fn iter_reverse_from(
+        &self,
+        end: RolloutIndex,
+    ) -> impl Iterator<Item = (RolloutIndex, &RolloutItem)> + '_ {
+        let end = self.actual_index_from_rollout_index(end);
+        self.rollout_items[..end]
+            .iter()
+            .enumerate()
+            .rev()
+            .map(move |(actual_index, item)| {
+                let actual_index = match i64::try_from(actual_index) {
+                    Ok(actual_index) => actual_index,
+                    Err(_) => panic!("actual index should fit in i64"),
+                };
+                (RolloutIndex(actual_index - self.startup_rollout_len), item)
+            })
+    }
+
+    fn actual_index_from_rollout_index(&self, rollout_index: RolloutIndex) -> usize {
+        match usize::try_from(rollout_index.0 + self.startup_rollout_len) {
+            Ok(actual_index) => actual_index,
+            Err(_) => panic!("rollout index should map to a loaded rollout row"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ResolvedReplayState {
+    base_history: Vec<ResponseItem>,
+    // Forward replay starts after the rollout item that established `base_history`.
+    rollout_suffix_start: RolloutIndex,
+    // If later backtracking exhausts the currently visible history, resume reverse replay before
+    // this position to uncover older hidden history.
+    reverse_resume_index: RolloutIndex,
+    previous_turn_settings: Option<PreviousTurnSettings>,
+    reference_context_item: Option<TurnContextItem>,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct RolloutReconstructionState {
-    // Eager bridge for the future lazy reverse source: keep the loaded rollout items plus any
-    // extra backtracking request so callers can resume replay without inventing new persisted
-    // events.
-    rollout_items: Arc<[RolloutItem]>,
-    additional_rollback_turns: u32,
+    source: InMemoryReverseRolloutSource,
+    // Materialized history that is already known to survive plus the replay metadata and reverse
+    // boundary needed to continue uncovering older hidden history after later backtracking.
+    replay_state: ResolvedReplayState,
 }
 
 impl RolloutReconstructionState {
     pub(super) fn new(rollout_items: Vec<RolloutItem>) -> Self {
+        let source = InMemoryReverseRolloutSource::new(rollout_items);
+        let replay_state = resolve_replay_state(&source, source.end_index(), 0);
         Self {
-            rollout_items: Arc::<[RolloutItem]>::from(rollout_items),
-            additional_rollback_turns: 0,
+            source,
+            replay_state,
         }
     }
 
-    pub(super) fn apply_backtracking(&mut self, additional_user_turns: u32) {
-        self.additional_rollback_turns = self
-            .additional_rollback_turns
-            .saturating_add(additional_user_turns);
+    pub(super) fn apply_backtracking(
+        &mut self,
+        turn_context: &TurnContext,
+        additional_user_turns: u32,
+    ) {
+        let current_end = self.source.end_index();
+        let current_reconstruction = self.reconstruct_history(turn_context, current_end);
+        let mut history = ContextManager::new();
+        history.replace(current_reconstruction.history);
+        let undropped_user_turns = history.drop_last_n_user_turns(additional_user_turns);
+        let has_older_hidden_history =
+            self.replay_state.reverse_resume_index != self.source.start_index();
+        let must_resume_before_current_base =
+            history.raw_items().is_empty() && has_older_hidden_history;
+
+        if !must_resume_before_current_base {
+            let replay_state =
+                resolve_replay_state(&self.source, current_end, additional_user_turns);
+            self.replay_state.base_history = history.raw_items().to_vec();
+            self.replay_state.rollout_suffix_start = current_end;
+            // Older hidden history still begins before the same reverse boundary. If a later
+            // backtrack needs to move before this newly materialized base, resume the reverse scan
+            // from the older boundary we had already discovered.
+            self.replay_state.previous_turn_settings = replay_state.previous_turn_settings;
+            self.replay_state.reference_context_item = replay_state.reference_context_item;
+            return;
+        }
+
+        let replay_state = resolve_replay_state(
+            &self.source,
+            self.replay_state.reverse_resume_index,
+            undropped_user_turns,
+        );
+        let reconstructed = reconstruct_history_until(
+            turn_context,
+            &self.source,
+            &replay_state,
+            self.replay_state.reverse_resume_index,
+        );
+
+        self.replay_state.base_history = reconstructed.history;
+        self.replay_state.rollout_suffix_start = current_end;
+        self.replay_state.reverse_resume_index = replay_state.reverse_resume_index;
+        self.replay_state.previous_turn_settings = replay_state.previous_turn_settings;
+        self.replay_state.reference_context_item = reconstructed.reference_context_item;
+    }
+
+    fn reconstruct_history(
+        &self,
+        turn_context: &TurnContext,
+        end_index: RolloutIndex,
+    ) -> RolloutReconstruction {
+        reconstruct_history_until(turn_context, &self.source, &self.replay_state, end_index)
     }
 }
 
@@ -50,12 +201,14 @@ enum TurnReferenceContextItem {
 }
 
 #[derive(Debug, Default)]
-struct ActiveReplaySegment<'a> {
+struct ActiveReplaySegment {
+    newest_rollout_index: Option<RolloutIndex>,
+    oldest_rollout_index: Option<RolloutIndex>,
     turn_id: Option<String>,
     counts_as_user_turn: bool,
     previous_turn_settings: Option<PreviousTurnSettings>,
     reference_context_item: TurnReferenceContextItem,
-    base_replacement_history: Option<&'a [ResponseItem]>,
+    base_replacement_history: Option<Vec<ResponseItem>>,
 }
 
 fn turn_ids_are_compatible(active_turn_id: Option<&str>, item_turn_id: Option<&str>) -> bool {
@@ -63,9 +216,9 @@ fn turn_ids_are_compatible(active_turn_id: Option<&str>, item_turn_id: Option<&s
         .is_none_or(|turn_id| item_turn_id.is_none_or(|item_turn_id| item_turn_id == turn_id))
 }
 
-fn finalize_active_segment<'a>(
-    active_segment: ActiveReplaySegment<'a>,
-    base_replacement_history: &mut Option<&'a [ResponseItem]>,
+fn finalize_active_segment(
+    active_segment: ActiveReplaySegment,
+    replay_state: &mut Option<ResolvedReplayState>,
     previous_turn_settings: &mut Option<PreviousTurnSettings>,
     reference_context_item: &mut TurnReferenceContextItem,
     pending_rollback_turns: &mut usize,
@@ -80,29 +233,257 @@ fn finalize_active_segment<'a>(
         return;
     }
 
-    // A surviving replacement-history checkpoint is a complete history base. Once we
-    // know the newest surviving one, older rollout items do not affect rebuilt history.
-    if base_replacement_history.is_none()
-        && let Some(segment_base_replacement_history) = active_segment.base_replacement_history
-    {
-        *base_replacement_history = Some(segment_base_replacement_history);
-    }
+    let ActiveReplaySegment {
+        newest_rollout_index,
+        oldest_rollout_index,
+        counts_as_user_turn,
+        previous_turn_settings: segment_previous_turn_settings,
+        reference_context_item: segment_reference_context_item,
+        base_replacement_history,
+        ..
+    } = active_segment;
 
     // `previous_turn_settings` come from the newest surviving user turn that established them.
-    if previous_turn_settings.is_none() && active_segment.counts_as_user_turn {
-        *previous_turn_settings = active_segment.previous_turn_settings;
+    if previous_turn_settings.is_none() && counts_as_user_turn {
+        *previous_turn_settings = segment_previous_turn_settings;
     }
 
     // `reference_context_item` comes from the newest surviving user turn baseline, or
     // from a surviving compaction that explicitly cleared that baseline.
     if matches!(reference_context_item, TurnReferenceContextItem::NeverSet)
-        && (active_segment.counts_as_user_turn
+        && (counts_as_user_turn
             || matches!(
-                active_segment.reference_context_item,
+                segment_reference_context_item,
                 TurnReferenceContextItem::Cleared
             ))
     {
-        *reference_context_item = active_segment.reference_context_item;
+        *reference_context_item = segment_reference_context_item;
+    }
+
+    if replay_state.is_none()
+        && let Some(replacement_history) = base_replacement_history
+    {
+        let newest_rollout_index = match newest_rollout_index {
+            Some(index) => index,
+            None => panic!("active replay segment should contain rollout items"),
+        };
+        let oldest_rollout_index = match oldest_rollout_index {
+            Some(index) => index,
+            None => panic!("active replay segment should contain rollout items"),
+        };
+        *replay_state = Some(ResolvedReplayState {
+            base_history: replacement_history,
+            rollout_suffix_start: RolloutIndex(newest_rollout_index.0 + 1),
+            reverse_resume_index: oldest_rollout_index,
+            previous_turn_settings: None,
+            reference_context_item: None,
+        });
+    }
+}
+
+fn resolve_replay_state(
+    source: &InMemoryReverseRolloutSource,
+    end_index: RolloutIndex,
+    additional_user_turns: u32,
+) -> ResolvedReplayState {
+    // Shared reverse scan for both startup reconstruction and later backtracking. It finds the
+    // newest surviving compaction replacement (or start of file) and the replay metadata that
+    // should accompany forward materialization from that point.
+    let mut replay_state = None;
+    let mut previous_turn_settings = None;
+    let mut reference_context_item = TurnReferenceContextItem::NeverSet;
+    let mut pending_rollback_turns = usize::try_from(additional_user_turns).unwrap_or(usize::MAX);
+    let mut active_segment: Option<ActiveReplaySegment> = None;
+
+    for (item_index, item) in source.iter_reverse_from(end_index) {
+        if active_segment.is_none()
+            && pending_rollback_turns == 0
+            && replay_state.is_some()
+            && previous_turn_settings.is_some()
+            && !matches!(reference_context_item, TurnReferenceContextItem::NeverSet)
+        {
+            break;
+        }
+
+        match item {
+            RolloutItem::SessionMeta(_) => {}
+            RolloutItem::EventMsg(EventMsg::ThreadRolledBack(rollback)) => {
+                pending_rollback_turns = pending_rollback_turns
+                    .saturating_add(usize::try_from(rollback.num_turns).unwrap_or(usize::MAX));
+            }
+            RolloutItem::EventMsg(EventMsg::TurnStarted(event)) => {
+                if active_segment.as_ref().is_some_and(|active_segment| {
+                    turn_ids_are_compatible(
+                        active_segment.turn_id.as_deref(),
+                        Some(event.turn_id.as_str()),
+                    )
+                }) && let Some(active_segment) = active_segment.take()
+                {
+                    finalize_active_segment(
+                        active_segment,
+                        &mut replay_state,
+                        &mut previous_turn_settings,
+                        &mut reference_context_item,
+                        &mut pending_rollback_turns,
+                    );
+                }
+            }
+            RolloutItem::ResponseItem(_)
+            | RolloutItem::Compacted(_)
+            | RolloutItem::TurnContext(_)
+            | RolloutItem::EventMsg(_) => {
+                let active_segment =
+                    active_segment.get_or_insert_with(ActiveReplaySegment::default);
+                if active_segment.newest_rollout_index.is_none() {
+                    active_segment.newest_rollout_index = Some(item_index);
+                }
+                active_segment.oldest_rollout_index = Some(item_index);
+                match item {
+                    RolloutItem::Compacted(compacted) => {
+                        if matches!(
+                            active_segment.reference_context_item,
+                            TurnReferenceContextItem::NeverSet
+                        ) {
+                            active_segment.reference_context_item =
+                                TurnReferenceContextItem::Cleared;
+                        }
+                        if active_segment.base_replacement_history.is_none()
+                            && let Some(replacement_history) = &compacted.replacement_history
+                        {
+                            active_segment.base_replacement_history =
+                                Some(replacement_history.clone());
+                        }
+                    }
+                    RolloutItem::TurnContext(ctx) => {
+                        if active_segment.turn_id.is_none() {
+                            active_segment.turn_id = ctx.turn_id.clone();
+                        }
+                        if turn_ids_are_compatible(
+                            active_segment.turn_id.as_deref(),
+                            ctx.turn_id.as_deref(),
+                        ) {
+                            active_segment.previous_turn_settings = Some(PreviousTurnSettings {
+                                model: ctx.model.clone(),
+                                realtime_active: ctx.realtime_active,
+                            });
+                            if matches!(
+                                active_segment.reference_context_item,
+                                TurnReferenceContextItem::NeverSet
+                            ) {
+                                active_segment.reference_context_item =
+                                    TurnReferenceContextItem::Latest(Box::new(ctx.clone()));
+                            }
+                        }
+                    }
+                    RolloutItem::EventMsg(EventMsg::TurnComplete(event)) => {
+                        if active_segment.turn_id.is_none() {
+                            active_segment.turn_id = Some(event.turn_id.clone());
+                        }
+                    }
+                    RolloutItem::EventMsg(EventMsg::TurnAborted(event)) => {
+                        if active_segment.turn_id.is_none()
+                            && let Some(turn_id) = &event.turn_id
+                        {
+                            active_segment.turn_id = Some(turn_id.clone());
+                        }
+                    }
+                    RolloutItem::EventMsg(EventMsg::UserMessage(_)) => {
+                        active_segment.counts_as_user_turn = true;
+                    }
+                    RolloutItem::ResponseItem(_) | RolloutItem::EventMsg(_) => {}
+                    RolloutItem::SessionMeta(_) => {
+                        unreachable!(
+                            "session meta and rollback events are handled outside active segments"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(active_segment) = active_segment.take() {
+        finalize_active_segment(
+            active_segment,
+            &mut replay_state,
+            &mut previous_turn_settings,
+            &mut reference_context_item,
+            &mut pending_rollback_turns,
+        );
+    }
+
+    let reference_context_item = match reference_context_item {
+        TurnReferenceContextItem::NeverSet | TurnReferenceContextItem::Cleared => None,
+        TurnReferenceContextItem::Latest(turn_reference_context_item) => {
+            Some(*turn_reference_context_item)
+        }
+    };
+
+    let mut replay_state = replay_state.unwrap_or(ResolvedReplayState {
+        base_history: Vec::new(),
+        rollout_suffix_start: source.start_index(),
+        reverse_resume_index: source.start_index(),
+        previous_turn_settings: None,
+        reference_context_item: None,
+    });
+    replay_state.previous_turn_settings = previous_turn_settings;
+    replay_state.reference_context_item = reference_context_item;
+    replay_state
+}
+
+fn reconstruct_history_until(
+    turn_context: &TurnContext,
+    source: &InMemoryReverseRolloutSource,
+    replay_state: &ResolvedReplayState,
+    end_index: RolloutIndex,
+) -> RolloutReconstruction {
+    let mut history = ContextManager::new();
+    let mut saw_legacy_compaction_without_replacement_history = false;
+    history.replace(replay_state.base_history.clone());
+
+    for (rollout_index, item) in source.iter_forward_from(replay_state.rollout_suffix_start) {
+        if rollout_index.0 >= end_index.0 {
+            break;
+        }
+        match item {
+            RolloutItem::ResponseItem(response_item) => {
+                history.record_items(
+                    std::iter::once(response_item),
+                    turn_context.truncation_policy,
+                );
+            }
+            RolloutItem::Compacted(compacted) => {
+                if let Some(replacement_history) = &compacted.replacement_history {
+                    history.replace(replacement_history.clone());
+                } else {
+                    saw_legacy_compaction_without_replacement_history = true;
+                    let user_messages = collect_user_messages(history.raw_items());
+                    let rebuilt = compact::build_compacted_history(
+                        Vec::new(),
+                        &user_messages,
+                        &compacted.message,
+                    );
+                    history.replace(rebuilt);
+                }
+            }
+            RolloutItem::EventMsg(EventMsg::ThreadRolledBack(rollback)) => {
+                history.drop_last_n_user_turns(rollback.num_turns);
+            }
+            RolloutItem::EventMsg(_)
+            | RolloutItem::TurnContext(_)
+            | RolloutItem::SessionMeta(_) => {}
+        }
+    }
+
+    let reference_context_item = if saw_legacy_compaction_without_replacement_history {
+        None
+    } else {
+        replay_state.reference_context_item.clone()
+    };
+
+    RolloutReconstruction {
+        history: history.raw_items().to_vec(),
+        previous_turn_settings: replay_state.previous_turn_settings.clone(),
+        reference_context_item,
     }
 }
 
@@ -112,7 +493,8 @@ impl Session {
         turn_context: &TurnContext,
         rollout_items: &[RolloutItem],
     ) -> RolloutReconstruction {
-        self.reconstruct_history_from_rollout_with_backtracking(turn_context, rollout_items, 0)
+        let reconstruction_state = RolloutReconstructionState::new(rollout_items.to_vec());
+        self.reconstruct_history_from_rollout_state(turn_context, &reconstruction_state)
             .await
     }
 
@@ -121,230 +503,7 @@ impl Session {
         turn_context: &TurnContext,
         reconstruction_state: &RolloutReconstructionState,
     ) -> RolloutReconstruction {
-        self.reconstruct_history_from_rollout_with_backtracking(
-            turn_context,
-            reconstruction_state.rollout_items.as_ref(),
-            reconstruction_state.additional_rollback_turns,
-        )
-        .await
-    }
-
-    async fn reconstruct_history_from_rollout_with_backtracking(
-        &self,
-        turn_context: &TurnContext,
-        rollout_items: &[RolloutItem],
-        additional_rollback_turns: u32,
-    ) -> RolloutReconstruction {
-        // Replay metadata should already match the shape of the future lazy reverse loader, even
-        // while history materialization still uses an eager bridge. Scan newest-to-oldest,
-        // stopping once a surviving replacement-history checkpoint and the required resume metadata
-        // are both known; then replay only the buffered surviving tail forward to preserve exact
-        // history semantics.
-        let mut base_replacement_history: Option<&[ResponseItem]> = None;
-        let mut previous_turn_settings = None;
-        let mut reference_context_item = TurnReferenceContextItem::NeverSet;
-        // Rollback is "drop the newest N user turns". While scanning in reverse, that becomes
-        // "skip the next N user-turn segments we finalize".
-        let mut pending_rollback_turns =
-            usize::try_from(additional_rollback_turns).unwrap_or(usize::MAX);
-        // Borrowed suffix of rollout items newer than the newest surviving replacement-history
-        // checkpoint. If no such checkpoint exists, this remains the full rollout.
-        let mut rollout_suffix = rollout_items;
-        // Reverse replay accumulates rollout items into the newest in-progress turn segment until
-        // we hit its matching `TurnStarted`, at which point the segment can be finalized.
-        let mut active_segment: Option<ActiveReplaySegment<'_>> = None;
-
-        for (index, item) in rollout_items.iter().enumerate().rev() {
-            match item {
-                RolloutItem::Compacted(compacted) => {
-                    let active_segment =
-                        active_segment.get_or_insert_with(ActiveReplaySegment::default);
-                    // Looking backward, compaction clears any older baseline unless a newer
-                    // `TurnContextItem` in this same segment has already re-established it.
-                    if matches!(
-                        active_segment.reference_context_item,
-                        TurnReferenceContextItem::NeverSet
-                    ) {
-                        active_segment.reference_context_item = TurnReferenceContextItem::Cleared;
-                    }
-                    if active_segment.base_replacement_history.is_none()
-                        && let Some(replacement_history) = &compacted.replacement_history
-                    {
-                        active_segment.base_replacement_history = Some(replacement_history);
-                        rollout_suffix = &rollout_items[index + 1..];
-                    }
-                }
-                RolloutItem::EventMsg(EventMsg::ThreadRolledBack(rollback)) => {
-                    pending_rollback_turns = pending_rollback_turns
-                        .saturating_add(usize::try_from(rollback.num_turns).unwrap_or(usize::MAX));
-                }
-                RolloutItem::EventMsg(EventMsg::TurnComplete(event)) => {
-                    let active_segment =
-                        active_segment.get_or_insert_with(ActiveReplaySegment::default);
-                    // Reverse replay often sees `TurnComplete` before any turn-scoped metadata.
-                    // Capture the turn id early so later `TurnContext` / abort items can match it.
-                    if active_segment.turn_id.is_none() {
-                        active_segment.turn_id = Some(event.turn_id.clone());
-                    }
-                }
-                RolloutItem::EventMsg(EventMsg::TurnAborted(event)) => {
-                    if let Some(active_segment) = active_segment.as_mut() {
-                        if active_segment.turn_id.is_none()
-                            && let Some(turn_id) = &event.turn_id
-                        {
-                            active_segment.turn_id = Some(turn_id.clone());
-                        }
-                    } else if let Some(turn_id) = &event.turn_id {
-                        active_segment = Some(ActiveReplaySegment {
-                            turn_id: Some(turn_id.clone()),
-                            ..Default::default()
-                        });
-                    }
-                }
-                RolloutItem::EventMsg(EventMsg::UserMessage(_)) => {
-                    let active_segment =
-                        active_segment.get_or_insert_with(ActiveReplaySegment::default);
-                    active_segment.counts_as_user_turn = true;
-                }
-                RolloutItem::TurnContext(ctx) => {
-                    let active_segment =
-                        active_segment.get_or_insert_with(ActiveReplaySegment::default);
-                    // `TurnContextItem` can attach metadata to an existing segment, but only a
-                    // real `UserMessage` event should make the segment count as a user turn.
-                    if active_segment.turn_id.is_none() {
-                        active_segment.turn_id = ctx.turn_id.clone();
-                    }
-                    if turn_ids_are_compatible(
-                        active_segment.turn_id.as_deref(),
-                        ctx.turn_id.as_deref(),
-                    ) {
-                        active_segment.previous_turn_settings = Some(PreviousTurnSettings {
-                            model: ctx.model.clone(),
-                            realtime_active: ctx.realtime_active,
-                        });
-                        if matches!(
-                            active_segment.reference_context_item,
-                            TurnReferenceContextItem::NeverSet
-                        ) {
-                            active_segment.reference_context_item =
-                                TurnReferenceContextItem::Latest(Box::new(ctx.clone()));
-                        }
-                    }
-                }
-                RolloutItem::EventMsg(EventMsg::TurnStarted(event)) => {
-                    // `TurnStarted` is the oldest boundary of the active reverse segment.
-                    if active_segment.as_ref().is_some_and(|active_segment| {
-                        turn_ids_are_compatible(
-                            active_segment.turn_id.as_deref(),
-                            Some(event.turn_id.as_str()),
-                        )
-                    }) && let Some(active_segment) = active_segment.take()
-                    {
-                        finalize_active_segment(
-                            active_segment,
-                            &mut base_replacement_history,
-                            &mut previous_turn_settings,
-                            &mut reference_context_item,
-                            &mut pending_rollback_turns,
-                        );
-                    }
-                }
-                RolloutItem::ResponseItem(_)
-                | RolloutItem::EventMsg(_)
-                | RolloutItem::SessionMeta(_) => {}
-            }
-
-            if pending_rollback_turns == 0
-                && base_replacement_history.is_some()
-                && previous_turn_settings.is_some()
-                && !matches!(reference_context_item, TurnReferenceContextItem::NeverSet)
-            {
-                // At this point we have both eager resume metadata values and the replacement-
-                // history base for the surviving tail, so older rollout items cannot affect this
-                // result.
-                break;
-            }
-        }
-
-        if let Some(active_segment) = active_segment.take() {
-            finalize_active_segment(
-                active_segment,
-                &mut base_replacement_history,
-                &mut previous_turn_settings,
-                &mut reference_context_item,
-                &mut pending_rollback_turns,
-            );
-        }
-
-        let mut history = ContextManager::new();
-        let mut saw_legacy_compaction_without_replacement_history = false;
-        if let Some(base_replacement_history) = base_replacement_history {
-            history.replace(base_replacement_history.to_vec());
-        }
-        // Materialize exact history semantics from the replay-derived suffix. The eventual lazy
-        // design should keep this same replay shape, but drive it from a resumable reverse source
-        // instead of an eagerly loaded `&[RolloutItem]`.
-        for item in rollout_suffix {
-            match item {
-                RolloutItem::ResponseItem(response_item) => {
-                    history.record_items(
-                        std::iter::once(response_item),
-                        turn_context.truncation_policy,
-                    );
-                }
-                RolloutItem::Compacted(compacted) => {
-                    if let Some(replacement_history) = &compacted.replacement_history {
-                        // This should actually never happen, because the reverse loop above (to build rollout_suffix)
-                        // should stop before any compaction that has Some replacement_history
-                        history.replace(replacement_history.clone());
-                    } else {
-                        saw_legacy_compaction_without_replacement_history = true;
-                        // Legacy rollouts without `replacement_history` should rebuild the
-                        // historical TurnContext at the correct insertion point from persisted
-                        // `TurnContextItem`s. These are rare enough that we currently just clear
-                        // `reference_context_item`, reinject canonical context at the end of the
-                        // resumed conversation, and accept the temporary out-of-distribution
-                        // prompt shape.
-                        // If we eventually drop support for None replacement_history compaction
-                        // items, we can remove this legacy branch and build `history` directly in
-                        // the first replay loop.
-                        let user_messages = collect_user_messages(history.raw_items());
-                        let rebuilt = compact::build_compacted_history(
-                            Vec::new(),
-                            &user_messages,
-                            &compacted.message,
-                        );
-                        history.replace(rebuilt);
-                    }
-                }
-                RolloutItem::EventMsg(EventMsg::ThreadRolledBack(rollback)) => {
-                    history.drop_last_n_user_turns(rollback.num_turns);
-                }
-                RolloutItem::EventMsg(_)
-                | RolloutItem::TurnContext(_)
-                | RolloutItem::SessionMeta(_) => {}
-            }
-        }
-        if additional_rollback_turns > 0 {
-            history.drop_last_n_user_turns(additional_rollback_turns);
-        }
-
-        let reference_context_item = match reference_context_item {
-            TurnReferenceContextItem::NeverSet | TurnReferenceContextItem::Cleared => None,
-            TurnReferenceContextItem::Latest(turn_reference_context_item) => {
-                Some(*turn_reference_context_item)
-            }
-        };
-        let reference_context_item = if saw_legacy_compaction_without_replacement_history {
-            None
-        } else {
-            reference_context_item
-        };
-
-        RolloutReconstruction {
-            history: history.raw_items().to_vec(),
-            previous_turn_settings,
-            reference_context_item,
-        }
+        reconstruction_state
+            .reconstruct_history(turn_context, reconstruction_state.source.end_index())
     }
 }
