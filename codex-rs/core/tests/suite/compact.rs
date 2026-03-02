@@ -3014,6 +3014,7 @@ async fn snapshot_request_shape_pre_turn_compaction_including_incoming_user_mess
             summary: None,
             collaboration_mode: None,
             personality: None,
+            fast_mode: None,
         })
         .await
         .expect("override turn context");

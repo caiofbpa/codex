@@ -3562,6 +3562,9 @@ impl ChatWidget {
             SlashCommand::Model => {
                 self.open_model_popup();
             }
+            SlashCommand::Fast => {
+                self.set_fast_mode_selection(!self.config.fast_mode);
+            }
             SlashCommand::Realtime => {
                 if !self.realtime_conversation_enabled() {
                     return;
@@ -3841,6 +3844,23 @@ impl ChatWidget {
 
         let trimmed = args.trim();
         match cmd {
+            SlashCommand::Fast => {
+                if trimmed.is_empty() {
+                    self.dispatch_command(cmd);
+                    return;
+                }
+                match trimmed.to_ascii_lowercase().as_str() {
+                    "on" => self.set_fast_mode_selection(true),
+                    "off" => self.set_fast_mode_selection(false),
+                    "status" => {
+                        let status = if self.config.fast_mode { "on" } else { "off" };
+                        self.add_info_message(format!("Fast mode is {status}."), None);
+                    }
+                    _ => {
+                        self.add_error_message("Usage: /fast [on|off|status]".to_string());
+                    }
+                }
+            }
             SlashCommand::Rename if !trimmed.is_empty() => {
                 self.otel_manager.counter("codex.thread.rename", 1, &[]);
                 let Some((prepared_args, _prepared_elements)) =
@@ -5167,6 +5187,7 @@ impl ChatWidget {
                 model: Some(switch_model_for_events.clone()),
                 effort: Some(Some(default_effort)),
                 summary: None,
+                fast_mode: None,
                 collaboration_mode: None,
                 personality: None,
             }));
@@ -5286,6 +5307,7 @@ impl ChatWidget {
                         model: None,
                         effort: None,
                         summary: None,
+                        fast_mode: None,
                         collaboration_mode: None,
                         windows_sandbox_level: None,
                         personality: Some(personality),
@@ -6199,6 +6221,7 @@ impl ChatWidget {
                 model: None,
                 effort: None,
                 summary: None,
+                fast_mode: None,
                 collaboration_mode: None,
                 personality: None,
             }));
@@ -6816,6 +6839,11 @@ impl ChatWidget {
         self.config.personality = Some(personality);
     }
 
+    /// Set Fast mode in the widget's config copy.
+    pub(crate) fn set_fast_mode(&mut self, enabled: bool) {
+        self.config.fast_mode = enabled;
+    }
+
     pub(crate) fn set_realtime_audio_device(
         &mut self,
         kind: RealtimeAudioDeviceKind,
@@ -6843,6 +6871,25 @@ impl ChatWidget {
             mask.model = Some(model.to_string());
         }
         self.refresh_model_display();
+    }
+
+    fn set_fast_mode_selection(&mut self, enabled: bool) {
+        self.app_event_tx
+            .send(AppEvent::CodexOp(Op::OverrideTurnContext {
+                cwd: None,
+                approval_policy: None,
+                sandbox_policy: None,
+                windows_sandbox_level: None,
+                model: None,
+                effort: None,
+                summary: None,
+                fast_mode: Some(enabled),
+                collaboration_mode: None,
+                personality: None,
+            }));
+        self.app_event_tx.send(AppEvent::UpdateFastMode(enabled));
+        self.app_event_tx
+            .send(AppEvent::PersistFastModeSelection { enabled });
     }
 
     pub(crate) fn current_model(&self) -> &str {

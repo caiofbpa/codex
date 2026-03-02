@@ -186,6 +186,9 @@ pub(crate) enum AppEvent {
     /// Update the current personality in the running app and widget.
     UpdatePersonality(Personality),
 
+    /// Update whether Fast mode is enabled in the running app and widget.
+    UpdateFastMode(bool),
+
     /// Persist the selected model and reasoning effort to the appropriate config.
     PersistModelSelection {
         model: String,
@@ -195,6 +198,11 @@ pub(crate) enum AppEvent {
     /// Persist the selected personality to the appropriate config.
     PersistPersonalitySelection {
         personality: Personality,
+    },
+
+    /// Persist the Fast mode selection to the appropriate config.
+    PersistFastModeSelection {
+        enabled: bool,
     },
 
     /// Open the device picker for a realtime microphone or speaker.

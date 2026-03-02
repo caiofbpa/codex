@@ -36,6 +36,7 @@ pub(in crate::memories) struct RequestContext {
     pub(in crate::memories) otel_manager: OtelManager,
     pub(in crate::memories) reasoning_effort: Option<ReasoningEffortConfig>,
     pub(in crate::memories) reasoning_summary: ReasoningSummaryConfig,
+    pub(in crate::memories) fast_mode: bool,
     pub(in crate::memories) turn_metadata_header: Option<String>,
 }
 
@@ -144,6 +145,7 @@ impl RequestContext {
             otel_manager: turn_context.otel_manager.clone(),
             reasoning_effort: Some(phase_one::REASONING_EFFORT),
             reasoning_summary: turn_context.reasoning_summary,
+            fast_mode: turn_context.config.fast_mode,
         }
     }
 }
@@ -314,7 +316,10 @@ mod job {
             output_schema: Some(output_schema()),
         };
 
-        let mut client_session = session.services.model_client.new_session();
+        let mut client_session = session
+            .services
+            .model_client
+            .new_session_with_fast_mode(stage_one_context.fast_mode);
         let mut stream = client_session
             .stream(
                 &prompt,
