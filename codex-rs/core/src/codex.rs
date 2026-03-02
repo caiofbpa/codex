@@ -7711,10 +7711,13 @@ mod tests {
 
         let mut latest_history = turn_1.clone();
         latest_history.extend(turn_2);
-        sess.replace_history(latest_history, Some(second_context_item))
+        sess.replace_history(latest_history, Some(second_context_item.clone()))
             .await;
-        sess.set_previous_model(Some("turn-2-model".to_string()))
-            .await;
+        sess.set_previous_turn_settings(Some(PreviousTurnSettings {
+            model: "turn-2-model".to_string(),
+            realtime_active: Some(second_context_item.realtime_active.unwrap_or(false)),
+        }))
+        .await;
 
         handlers::thread_rollback(&sess, "sub-1".to_string(), 1).await;
 
@@ -7722,8 +7725,11 @@ mod tests {
         assert_eq!(rollback_event.num_turns, 1);
         assert_eq!(sess.clone_history().await.raw_items(), turn_1);
         assert_eq!(
-            sess.previous_model().await,
-            Some("turn-1-model".to_string())
+            sess.previous_turn_settings().await,
+            Some(PreviousTurnSettings {
+                model: "turn-1-model".to_string(),
+                realtime_active: Some(first_context_item.realtime_active.unwrap_or(false)),
+            })
         );
         assert_eq!(
             serde_json::to_value(sess.reference_context_item().await)
