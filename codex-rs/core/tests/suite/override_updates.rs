@@ -123,7 +123,7 @@ async fn override_turn_context_without_user_turn_does_not_record_permissions_upd
             summary: None,
             collaboration_mode: None,
             personality: None,
-        fast_mode: None,
+        service_tier: None,
         })
         .await?;
 
@@ -164,7 +164,7 @@ async fn override_turn_context_without_user_turn_does_not_record_environment_upd
             summary: None,
             collaboration_mode: None,
             personality: None,
-        fast_mode: None,
+        service_tier: None,
         })
         .await?;
 
@@ -202,7 +202,7 @@ async fn override_turn_context_without_user_turn_does_not_record_collaboration_u
             summary: None,
             collaboration_mode: Some(collaboration_mode),
             personality: None,
-        fast_mode: None,
+        service_tier: None,
         })
         .await?;
 

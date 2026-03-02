@@ -81,6 +81,7 @@ use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::CollaborationModeMask;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Personality;
+use codex_protocol::config_types::ServiceTier;
 use codex_protocol::config_types::Settings;
 #[cfg(target_os = "windows")]
 use codex_protocol::config_types::WindowsSandboxLevel;
@@ -3563,7 +3564,12 @@ impl ChatWidget {
                 self.open_model_popup();
             }
             SlashCommand::Fast => {
-                self.set_fast_mode_selection(!self.config.fast_mode);
+                let next_tier = if self.config.service_tier.is_fast() {
+                    ServiceTier::Standard
+                } else {
+                    ServiceTier::Fast
+                };
+                self.set_service_tier_selection(next_tier);
             }
             SlashCommand::Realtime => {
                 if !self.realtime_conversation_enabled() {
@@ -3850,10 +3856,14 @@ impl ChatWidget {
                     return;
                 }
                 match trimmed.to_ascii_lowercase().as_str() {
-                    "on" => self.set_fast_mode_selection(true),
-                    "off" => self.set_fast_mode_selection(false),
+                    "on" => self.set_service_tier_selection(ServiceTier::Fast),
+                    "off" => self.set_service_tier_selection(ServiceTier::Standard),
                     "status" => {
-                        let status = if self.config.fast_mode { "on" } else { "off" };
+                        let status = if self.config.service_tier.is_fast() {
+                            "on"
+                        } else {
+                            "off"
+                        };
                         self.add_info_message(format!("Fast mode is {status}."), None);
                     }
                     _ => {
@@ -5187,7 +5197,7 @@ impl ChatWidget {
                 model: Some(switch_model_for_events.clone()),
                 effort: Some(Some(default_effort)),
                 summary: None,
-                fast_mode: None,
+                service_tier: None,
                 collaboration_mode: None,
                 personality: None,
             }));
@@ -5307,7 +5317,7 @@ impl ChatWidget {
                         model: None,
                         effort: None,
                         summary: None,
-                        fast_mode: None,
+                        service_tier: None,
                         collaboration_mode: None,
                         windows_sandbox_level: None,
                         personality: Some(personality),
@@ -6221,7 +6231,7 @@ impl ChatWidget {
                 model: None,
                 effort: None,
                 summary: None,
-                fast_mode: None,
+                service_tier: None,
                 collaboration_mode: None,
                 personality: None,
             }));
@@ -6840,8 +6850,8 @@ impl ChatWidget {
     }
 
     /// Set Fast mode in the widget's config copy.
-    pub(crate) fn set_fast_mode(&mut self, enabled: bool) {
-        self.config.fast_mode = enabled;
+    pub(crate) fn set_service_tier(&mut self, service_tier: ServiceTier) {
+        self.config.service_tier = service_tier;
     }
 
     pub(crate) fn set_realtime_audio_device(
@@ -6873,7 +6883,7 @@ impl ChatWidget {
         self.refresh_model_display();
     }
 
-    fn set_fast_mode_selection(&mut self, enabled: bool) {
+    fn set_service_tier_selection(&mut self, service_tier: ServiceTier) {
         self.app_event_tx
             .send(AppEvent::CodexOp(Op::OverrideTurnContext {
                 cwd: None,
@@ -6883,13 +6893,14 @@ impl ChatWidget {
                 model: None,
                 effort: None,
                 summary: None,
-                fast_mode: Some(enabled),
+                service_tier: Some(service_tier),
                 collaboration_mode: None,
                 personality: None,
             }));
-        self.app_event_tx.send(AppEvent::UpdateFastMode(enabled));
         self.app_event_tx
-            .send(AppEvent::PersistFastModeSelection { enabled });
+            .send(AppEvent::UpdateServiceTier(service_tier));
+        self.app_event_tx
+            .send(AppEvent::PersistServiceTierSelection { service_tier });
     }
 
     pub(crate) fn current_model(&self) -> &str {

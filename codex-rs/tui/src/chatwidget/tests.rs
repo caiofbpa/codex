@@ -38,6 +38,7 @@ use codex_protocol::account::PlanType;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Personality;
+use codex_protocol::config_types::ServiceTier;
 use codex_protocol::config_types::Settings;
 use codex_protocol::items::AgentMessageContent;
 use codex_protocol::items::AgentMessageItem;
@@ -6493,7 +6494,7 @@ async fn disabled_slash_command_while_task_running_snapshot() {
 }
 
 #[tokio::test]
-async fn fast_slash_command_updates_and_persists_local_fast_mode() {
+async fn fast_slash_command_updates_and_persists_local_service_tier() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(Some("gpt-5.4")).await;
 
     chat.dispatch_command(SlashCommand::Fast);
@@ -6503,7 +6504,7 @@ async fn fast_slash_command_updates_and_persists_local_fast_mode() {
         events.iter().any(|event| matches!(
             event,
             AppEvent::CodexOp(Op::OverrideTurnContext {
-                fast_mode: Some(true),
+                service_tier: Some(ServiceTier::Fast),
                 ..
             })
         )),
@@ -6512,13 +6513,16 @@ async fn fast_slash_command_updates_and_persists_local_fast_mode() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, AppEvent::UpdateFastMode(true))),
+            .any(|event| matches!(event, AppEvent::UpdateServiceTier(ServiceTier::Fast))),
         "expected fast-mode update app event; events: {events:?}"
     );
     assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, AppEvent::PersistFastModeSelection { enabled: true })),
+        events.iter().any(|event| matches!(
+            event,
+            AppEvent::PersistServiceTierSelection {
+                service_tier: ServiceTier::Fast,
+            }
+        )),
         "expected fast-mode persistence app event; events: {events:?}"
     );
 

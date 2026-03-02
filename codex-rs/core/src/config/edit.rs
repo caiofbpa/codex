@@ -5,6 +5,7 @@ use crate::path_utils::write_atomically;
 use anyhow::Context;
 use codex_config::CONFIG_TOML_FILE;
 use codex_protocol::config_types::Personality;
+use codex_protocol::config_types::ServiceTier;
 use codex_protocol::config_types::TrustLevel;
 use codex_protocol::openai_models::ReasoningEffort;
 use std::collections::BTreeMap;
@@ -26,8 +27,8 @@ pub enum ConfigEdit {
         model: Option<String>,
         effort: Option<ReasoningEffort>,
     },
-    /// Update whether Fast mode is enabled for future turns.
-    SetFastMode { enabled: bool },
+    /// Update the service tier preference for future turns.
+    SetServiceTier { service_tier: ServiceTier },
     /// Update the active (or default) model personality.
     SetModelPersonality { personality: Option<Personality> },
     /// Toggle the acknowledgement flag under `[notice]`.
@@ -329,8 +330,9 @@ impl ConfigDocument {
                 );
                 mutated
             }),
-            ConfigEdit::SetFastMode { enabled } => {
-                Ok(self.write_profile_value(&["fast_mode"], Some(value(*enabled))))
+            ConfigEdit::SetServiceTier { service_tier } => {
+                Ok(self
+                    .write_profile_value(&["service_tier"], Some(value(service_tier.to_string()))))
             }
             ConfigEdit::SetModelPersonality { personality } => Ok(self.write_profile_value(
                 &["personality"],
@@ -779,8 +781,8 @@ impl ConfigEditsBuilder {
         self
     }
 
-    pub fn set_fast_mode(mut self, enabled: bool) -> Self {
-        self.edits.push(ConfigEdit::SetFastMode { enabled });
+    pub fn set_service_tier(mut self, service_tier: ServiceTier) -> Self {
+        self.edits.push(ConfigEdit::SetServiceTier { service_tier });
         self
     }
 

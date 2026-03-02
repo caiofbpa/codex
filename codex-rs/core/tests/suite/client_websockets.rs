@@ -16,6 +16,7 @@ use codex_otel::metrics::MetricsConfig;
 use codex_protocol::ThreadId;
 use codex_protocol::account::PlanType;
 use codex_protocol::config_types::ReasoningSummary;
+use codex_protocol::config_types::ServiceTier;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
@@ -95,7 +96,7 @@ async fn responses_websocket_streams_request() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn responses_websocket_streams_service_tier_when_fast_mode_enabled() {
+async fn responses_websocket_streams_service_tier_when_service_tier_enabled() {
     skip_if_no_network!();
 
     let server = start_websocket_server(vec![vec![vec![
@@ -105,7 +106,9 @@ async fn responses_websocket_streams_service_tier_when_fast_mode_enabled() {
     .await;
 
     let harness = websocket_harness(&server).await;
-    let mut client_session = harness.client.new_session_with_fast_mode(true);
+    let mut client_session = harness
+        .client
+        .new_session_with_service_tier(ServiceTier::Fast);
     let prompt = prompt_with_input(vec![message_item("hello")]);
 
     stream_until_complete(&mut client_session, &harness, &prompt).await;

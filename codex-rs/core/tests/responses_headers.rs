@@ -12,6 +12,7 @@ use codex_otel::OtelManager;
 use codex_otel::TelemetryAuthMode;
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::ReasoningSummary;
+use codex_protocol::config_types::ServiceTier;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::SessionSource;
@@ -136,7 +137,7 @@ async fn responses_stream_includes_subagent_header_on_review() {
 }
 
 #[tokio::test]
-async fn responses_stream_sends_service_tier_when_fast_mode_enabled() {
+async fn responses_stream_sends_service_tier_when_service_tier_enabled() {
     core_test_support::skip_if_no_network!();
 
     let server = responses::start_mock_server().await;
@@ -203,7 +204,7 @@ async fn responses_stream_sends_service_tier_when_fast_mode_enabled() {
         false,
         None,
     );
-    let mut client_session = client.new_session_with_fast_mode(true);
+    let mut client_session = client.new_session_with_service_tier(ServiceTier::Fast);
 
     let mut prompt = Prompt::default();
     prompt.input = vec![ResponseItem::Message {

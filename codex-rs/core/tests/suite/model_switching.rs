@@ -76,7 +76,7 @@ async fn model_change_appends_model_instructions_developer_message() -> Result<(
             summary: None,
             collaboration_mode: None,
             personality: None,
-            fast_mode: None,
+            service_tier: None,
         })
         .await?;
 
@@ -165,7 +165,7 @@ async fn model_and_personality_change_only_appends_model_instructions() -> Resul
             summary: None,
             collaboration_mode: None,
             personality: Some(Personality::Pragmatic),
-            fast_mode: None,
+            service_tier: None,
         })
         .await?;
 
@@ -515,7 +515,7 @@ async fn model_switch_to_smaller_model_updates_token_context_window() -> Result<
             summary: None,
             collaboration_mode: None,
             personality: None,
-            fast_mode: None,
+            service_tier: None,
         })
         .await?;
 

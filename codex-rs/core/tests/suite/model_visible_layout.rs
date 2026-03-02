@@ -438,7 +438,7 @@ async fn snapshot_model_visible_layout_resume_override_matches_rollout_model() -
             summary: None,
             collaboration_mode: None,
             personality: None,
-            fast_mode: None,
+            service_tier: None,
         })
         .await?;
     resumed

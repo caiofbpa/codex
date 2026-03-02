@@ -119,7 +119,7 @@ async fn run_compact_task_inner(
     let mut client_session = sess
         .services
         .model_client
-        .new_session_with_fast_mode(turn_context.config.fast_mode);
+        .new_session_with_service_tier(turn_context.config.service_tier);
     // Reuse one client session so turn-scoped state (sticky routing, websocket append tracking)
     // survives retries within this compact turn.
 

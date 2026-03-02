@@ -2221,8 +2221,8 @@ impl App {
                 self.chat_widget.set_model(&model);
                 self.refresh_status_line();
             }
-            AppEvent::UpdateFastMode(enabled) => {
-                self.chat_widget.set_fast_mode(enabled);
+            AppEvent::UpdateServiceTier(service_tier) => {
+                self.chat_widget.set_service_tier(service_tier);
                 self.refresh_status_line();
             }
             AppEvent::UpdateCollaborationMode(mask) => {
@@ -2660,16 +2660,16 @@ impl App {
                     }
                 }
             }
-            AppEvent::PersistFastModeSelection { enabled } => {
+            AppEvent::PersistServiceTierSelection { service_tier } => {
                 let profile = self.active_profile.as_deref();
                 match ConfigEditsBuilder::new(&self.config.codex_home)
                     .with_profile(profile)
-                    .set_fast_mode(enabled)
+                    .set_service_tier(service_tier)
                     .apply()
                     .await
                 {
                     Ok(()) => {
-                        let status = if enabled { "on" } else { "off" };
+                        let status = if service_tier.is_fast() { "on" } else { "off" };
                         let mut message = format!("Fast mode set to {status}");
                         if let Some(profile) = profile {
                             message.push_str(" for ");

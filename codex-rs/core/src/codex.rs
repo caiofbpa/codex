@@ -277,6 +277,7 @@ use codex_otel::TelemetryAuthMode;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::Personality;
 use codex_protocol::config_types::ReasoningSummary as ReasoningSummaryConfig;
+use codex_protocol::config_types::ServiceTier;
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::DeveloperInstructions;
@@ -445,7 +446,7 @@ impl Codex {
             provider: config.model_provider.clone(),
             collaboration_mode,
             model_reasoning_summary: config.model_reasoning_summary,
-            fast_mode: config.fast_mode,
+            service_tier: config.service_tier,
             developer_instructions: config.developer_instructions.clone(),
             user_instructions,
             personality: config.personality,
@@ -806,7 +807,7 @@ pub(crate) struct SessionConfiguration {
 
     collaboration_mode: CollaborationMode,
     model_reasoning_summary: Option<ReasoningSummaryConfig>,
-    fast_mode: bool,
+    service_tier: ServiceTier,
 
     /// Developer instructions that supplement the base instructions.
     developer_instructions: Option<String>,
@@ -880,8 +881,8 @@ impl SessionConfiguration {
         if let Some(summary) = updates.reasoning_summary {
             next_configuration.model_reasoning_summary = Some(summary);
         }
-        if let Some(fast_mode) = updates.fast_mode {
-            next_configuration.fast_mode = fast_mode;
+        if let Some(service_tier) = updates.service_tier {
+            next_configuration.service_tier = service_tier;
         }
         if let Some(personality) = updates.personality {
             next_configuration.personality = Some(personality);
@@ -913,7 +914,7 @@ pub(crate) struct SessionSettingsUpdate {
     pub(crate) windows_sandbox_level: Option<WindowsSandboxLevel>,
     pub(crate) collaboration_mode: Option<CollaborationMode>,
     pub(crate) reasoning_summary: Option<ReasoningSummaryConfig>,
-    pub(crate) fast_mode: Option<bool>,
+    pub(crate) service_tier: Option<ServiceTier>,
     pub(crate) final_output_json_schema: Option<Option<Value>>,
     pub(crate) personality: Option<Personality>,
     pub(crate) app_server_client_name: Option<String>,
@@ -984,7 +985,7 @@ impl Session {
         per_turn_config.model_reasoning_effort =
             session_configuration.collaboration_mode.reasoning_effort();
         per_turn_config.model_reasoning_summary = session_configuration.model_reasoning_summary;
-        per_turn_config.fast_mode = session_configuration.fast_mode;
+        per_turn_config.service_tier = session_configuration.service_tier;
         per_turn_config.personality = session_configuration.personality;
         let resolved_web_search_mode = resolve_web_search_mode_for_turn(
             &per_turn_config.web_search_mode,
@@ -3607,7 +3608,7 @@ async fn submission_loop(sess: Arc<Session>, config: Arc<Config>, rx_sub: Receiv
                 model,
                 effort,
                 summary,
-                fast_mode,
+                service_tier,
                 collaboration_mode,
                 personality,
             } => {
@@ -3631,7 +3632,7 @@ async fn submission_loop(sess: Arc<Session>, config: Arc<Config>, rx_sub: Receiv
                         windows_sandbox_level,
                         collaboration_mode: Some(collaboration_mode),
                         reasoning_summary: summary,
-                        fast_mode,
+                        service_tier,
                         personality,
                         ..Default::default()
                     },
@@ -3852,7 +3853,7 @@ mod handlers {
                         windows_sandbox_level: None,
                         collaboration_mode,
                         reasoning_summary: summary,
-                        fast_mode: None,
+                        service_tier: None,
                         final_output_json_schema: Some(final_output_json_schema),
                         personality,
                         app_server_client_name: None,
@@ -4891,7 +4892,7 @@ pub(crate) async fn run_turn(
     let mut client_session = prewarmed_client_session.unwrap_or_else(|| {
         sess.services
             .model_client
-            .new_session_with_fast_mode(turn_context.config.fast_mode)
+            .new_session_with_service_tier(turn_context.config.service_tier)
     });
 
     loop {
@@ -7604,7 +7605,7 @@ mod tests {
             model_reasoning_summary: config.model_reasoning_summary,
             developer_instructions: config.developer_instructions.clone(),
             user_instructions: config.user_instructions.clone(),
-            fast_mode: false,
+            service_tier: ServiceTier::Standard,
             personality: config.personality,
             base_instructions: config
                 .base_instructions
@@ -7698,7 +7699,7 @@ mod tests {
             model_reasoning_summary: config.model_reasoning_summary,
             developer_instructions: config.developer_instructions.clone(),
             user_instructions: config.user_instructions.clone(),
-            fast_mode: false,
+            service_tier: ServiceTier::Standard,
             personality: config.personality,
             base_instructions: config
                 .base_instructions
@@ -8011,7 +8012,7 @@ mod tests {
             model_reasoning_summary: config.model_reasoning_summary,
             developer_instructions: config.developer_instructions.clone(),
             user_instructions: config.user_instructions.clone(),
-            fast_mode: false,
+            service_tier: ServiceTier::Standard,
             personality: config.personality,
             base_instructions: config
                 .base_instructions
@@ -8066,7 +8067,7 @@ mod tests {
             model_reasoning_summary: config.model_reasoning_summary,
             developer_instructions: config.developer_instructions.clone(),
             user_instructions: config.user_instructions.clone(),
-            fast_mode: false,
+            service_tier: ServiceTier::Standard,
             personality: config.personality,
             base_instructions: config
                 .base_instructions
@@ -8157,7 +8158,7 @@ mod tests {
             model_reasoning_summary: config.model_reasoning_summary,
             developer_instructions: config.developer_instructions.clone(),
             user_instructions: config.user_instructions.clone(),
-            fast_mode: false,
+            service_tier: ServiceTier::Standard,
             personality: config.personality,
             base_instructions: config
                 .base_instructions
@@ -8325,7 +8326,7 @@ mod tests {
             model_reasoning_summary: config.model_reasoning_summary,
             developer_instructions: config.developer_instructions.clone(),
             user_instructions: config.user_instructions.clone(),
-            fast_mode: false,
+            service_tier: ServiceTier::Standard,
             personality: config.personality,
             base_instructions: config
                 .base_instructions

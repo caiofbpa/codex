@@ -37,7 +37,7 @@ impl RegularTask {
         turn_metadata_header: Option<String>,
     ) -> CodexResult<Self> {
         let mut client_session =
-            model_client.new_session_with_fast_mode(turn_context.config.fast_mode);
+            model_client.new_session_with_service_tier(turn_context.config.service_tier);
         client_session
             .prewarm_websocket(
                 &prompt,
