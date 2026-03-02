@@ -12,6 +12,7 @@ use codex_app_server_protocol::UserSavedConfig;
 use codex_protocol::config_types::ForcedLoginMethod;
 use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::config_types::SandboxMode;
+use codex_protocol::config_types::ThreadMode;
 use codex_protocol::config_types::Verbosity;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::AskForApproval;
@@ -33,6 +34,7 @@ fn create_config_toml(codex_home: &Path) -> std::io::Result<()> {
 model = "gpt-5.1-codex-max"
 approval_policy = "on-request"
 sandbox_mode = "workspace-write"
+default_thread_mode = "worktree"
 model_reasoning_summary = "detailed"
 model_reasoning_effort = "high"
 model_verbosity = "medium"
@@ -85,6 +87,7 @@ async fn get_config_toml_parses_all_fields() -> Result<()> {
         config: UserSavedConfig {
             approval_policy: Some(AskForApproval::OnRequest),
             sandbox_mode: Some(SandboxMode::WorkspaceWrite),
+            default_thread_mode: Some(ThreadMode::Worktree),
             sandbox_settings: Some(SandboxSettings {
                 writable_roots: vec![writable_root],
                 network_access: Some(true),
@@ -140,6 +143,7 @@ async fn get_config_toml_empty() -> Result<()> {
         config: UserSavedConfig {
             approval_policy: None,
             sandbox_mode: None,
+            default_thread_mode: None,
             sandbox_settings: None,
             forced_chatgpt_workspace_id: None,
             forced_login_method: None,

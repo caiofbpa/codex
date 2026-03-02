@@ -1406,6 +1406,15 @@
       },
       "type": "object"
     },
+    "ThreadMode": {
+      "description": "Default mode used when creating new threads.",
+      "enum": [
+        "local",
+        "worktree",
+        "cloud"
+      ],
+      "type": "string"
+    },
     "ToolsToml": {
       "additionalProperties": false,
       "properties": {
@@ -1639,6 +1648,14 @@
     "compact_prompt": {
       "description": "Compact prompt used for history compaction.",
       "type": "string"
+    },
+    "default_thread_mode": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ThreadMode"
+        }
+      ],
+      "description": "Default mode to use when creating new threads."
     },
     "developer_instructions": {
       "default": null,

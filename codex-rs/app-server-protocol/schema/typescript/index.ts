@@ -218,6 +218,7 @@ export type { SubAgentSource } from "./SubAgentSource";
 export type { TerminalInteractionEvent } from "./TerminalInteractionEvent";
 export type { TextElement } from "./TextElement";
 export type { ThreadId } from "./ThreadId";
+export type { ThreadMode } from "./ThreadMode";
 export type { ThreadNameUpdatedEvent } from "./ThreadNameUpdatedEvent";
 export type { ThreadRolledBackEvent } from "./ThreadRolledBackEvent";
 export type { TokenCountEvent } from "./TokenCountEvent";

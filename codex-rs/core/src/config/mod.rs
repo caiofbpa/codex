@@ -62,6 +62,7 @@ use codex_protocol::config_types::ForcedLoginMethod;
 use codex_protocol::config_types::Personality;
 use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::config_types::SandboxMode;
+use codex_protocol::config_types::ThreadMode;
 use codex_protocol::config_types::TrustLevel;
 use codex_protocol::config_types::Verbosity;
 use codex_protocol::config_types::WebSearchMode;
@@ -205,6 +206,9 @@ pub struct Config {
 
     /// Effective permission configuration for shell tool execution.
     pub permissions: Permissions,
+
+    /// Default mode to use when creating new threads.
+    pub default_thread_mode: Option<ThreadMode>,
 
     /// enforce_residency means web traffic cannot be routed outside of a
     /// particular geography. HTTP clients should direct their requests
@@ -1033,6 +1037,9 @@ pub struct ConfigToml {
     /// Sandbox mode to use.
     pub sandbox_mode: Option<SandboxMode>,
 
+    /// Default mode to use when creating new threads.
+    pub default_thread_mode: Option<ThreadMode>,
+
     /// Sandbox configuration to apply if `sandbox` is `WorkspaceWrite`.
     pub sandbox_workspace_write: Option<SandboxWorkspaceWrite>,
 
@@ -1292,6 +1299,7 @@ impl From<ConfigToml> for UserSavedConfig {
         Self {
             approval_policy: config_toml.approval_policy,
             sandbox_mode: config_toml.sandbox_mode,
+            default_thread_mode: config_toml.default_thread_mode,
             sandbox_settings: config_toml.sandbox_workspace_write.map(From::from),
             forced_chatgpt_workspace_id: config_toml.forced_chatgpt_workspace_id,
             forced_login_method: config_toml.forced_login_method,
@@ -2102,6 +2110,7 @@ impl Config {
                 windows_sandbox_mode,
                 macos_seatbelt_profile_extensions: None,
             },
+            default_thread_mode: cfg.default_thread_mode,
             enforce_residency: enforce_residency.value,
             did_user_set_custom_approval_policy_or_sandbox_mode,
             notify: cfg.notify,
@@ -2474,6 +2483,16 @@ mod tests {
 
     #[test]
     fn test_toml_parsing() {
+        let default_thread_mode = r#"
+default_thread_mode = "worktree"
+"#;
+        let default_thread_mode_cfg = toml::from_str::<ConfigToml>(default_thread_mode)
+            .expect("TOML deserialization should succeed");
+        assert_eq!(
+            default_thread_mode_cfg.default_thread_mode,
+            Some(ThreadMode::Worktree)
+        );
+
         let history_with_persistence = r#"
 [history]
 persistence = "save-all"
@@ -2552,6 +2571,26 @@ phase_2_model = "gpt-5"
                 phase_2_model: Some("gpt-5".to_string()),
             }
         );
+    }
+
+    #[test]
+    fn load_config_applies_default_thread_mode() {
+        let cfg = toml::from_str::<ConfigToml>(
+            r#"
+default_thread_mode = "worktree"
+"#,
+        )
+        .expect("TOML deserialization should succeed");
+
+        let codex_home = TempDir::new().expect("failed to create temp dir");
+        let config = Config::load_from_base_config_with_overrides(
+            cfg,
+            ConfigOverrides::default(),
+            codex_home.path().to_path_buf(),
+        )
+        .expect("config load should succeed");
+
+        assert_eq!(config.default_thread_mode, Some(ThreadMode::Worktree));
     }
 
     #[test]
@@ -4877,6 +4916,7 @@ model_verbosity = "high"
                     windows_sandbox_mode: None,
                     macos_seatbelt_profile_extensions: None,
                 },
+                default_thread_mode: None,
                 enforce_residency: Constrained::allow_any(None),
                 did_user_set_custom_approval_policy_or_sandbox_mode: true,
                 user_instructions: None,
@@ -5005,6 +5045,7 @@ model_verbosity = "high"
                 windows_sandbox_mode: None,
                 macos_seatbelt_profile_extensions: None,
             },
+            default_thread_mode: None,
             enforce_residency: Constrained::allow_any(None),
             did_user_set_custom_approval_policy_or_sandbox_mode: true,
             user_instructions: None,
@@ -5131,6 +5172,7 @@ model_verbosity = "high"
                 windows_sandbox_mode: None,
                 macos_seatbelt_profile_extensions: None,
             },
+            default_thread_mode: None,
             enforce_residency: Constrained::allow_any(None),
             did_user_set_custom_approval_policy_or_sandbox_mode: true,
             user_instructions: None,
@@ -5243,6 +5285,7 @@ model_verbosity = "high"
                 windows_sandbox_mode: None,
                 macos_seatbelt_profile_extensions: None,
             },
+            default_thread_mode: None,
             enforce_residency: Constrained::allow_any(None),
             did_user_set_custom_approval_policy_or_sandbox_mode: true,
             user_instructions: None,

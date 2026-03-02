@@ -22,6 +22,7 @@ use codex_app_server_protocol::SandboxMode;
 use codex_app_server_protocol::ToolsV2;
 use codex_app_server_protocol::WriteStatus;
 use codex_core::config::set_project_trust_level;
+use codex_protocol::config_types::ThreadMode;
 use codex_protocol::config_types::TrustLevel;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -47,6 +48,7 @@ async fn config_read_returns_effective_and_layers() -> Result<()> {
         r#"
 model = "gpt-user"
 sandbox_mode = "workspace-write"
+default_thread_mode = "worktree"
 "#,
     )?;
     let codex_home_path = codex_home.path().canonicalize()?;
@@ -73,8 +75,15 @@ sandbox_mode = "workspace-write"
     } = to_response(resp)?;
 
     assert_eq!(config.model.as_deref(), Some("gpt-user"));
+    assert_eq!(config.default_thread_mode, Some(ThreadMode::Worktree));
     assert_eq!(
         origins.get("model").expect("origin").name,
+        ConfigLayerSource::User {
+            file: user_file.clone(),
+        }
+    );
+    assert_eq!(
+        origins.get("default_thread_mode").expect("origin").name,
         ConfigLayerSource::User {
             file: user_file.clone(),
         }
@@ -450,6 +459,25 @@ model = "gpt-old"
     assert_eq!(write.file_path, expected_file_path);
     assert!(write.overridden_metadata.is_none());
 
+    let write_thread_mode_id = mcp
+        .send_config_value_write_request(ConfigValueWriteParams {
+            file_path: None,
+            key_path: "default_thread_mode".to_string(),
+            value: json!("worktree"),
+            merge_strategy: MergeStrategy::Replace,
+            expected_version: Some(write.version),
+        })
+        .await?;
+    let write_thread_mode_resp: JSONRPCResponse = timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_response_message(RequestId::Integer(write_thread_mode_id)),
+    )
+    .await??;
+    let write_thread_mode: ConfigWriteResponse = to_response(write_thread_mode_resp)?;
+    assert_eq!(write_thread_mode.status, WriteStatus::Ok);
+    assert_eq!(write_thread_mode.file_path, expected_file_path);
+    assert!(write_thread_mode.overridden_metadata.is_none());
+
     let verify_id = mcp
         .send_config_read_request(ConfigReadParams {
             include_layers: false,
@@ -463,6 +491,10 @@ model = "gpt-old"
     .await??;
     let verify: ConfigReadResponse = to_response(verify_resp)?;
     assert_eq!(verify.config.model.as_deref(), Some("gpt-new"));
+    assert_eq!(
+        verify.config.default_thread_mode,
+        Some(ThreadMode::Worktree)
+    );
 
     Ok(())
 }

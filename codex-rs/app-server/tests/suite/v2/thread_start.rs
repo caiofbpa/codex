@@ -15,6 +15,7 @@ use codex_protocol::config_types::TrustLevel;
 use codex_protocol::openai_models::ReasoningEffort;
 use serde_json::Value;
 use std::path::Path;
+use std::process::Command;
 use tempfile::TempDir;
 use tokio::time::timeout;
 
@@ -191,6 +192,46 @@ async fn thread_start_accepts_metrics_service_name() -> Result<()> {
 }
 
 #[tokio::test]
+async fn thread_start_uses_git_worktree_when_default_thread_mode_is_worktree() -> Result<()> {
+    let server = create_mock_responses_server_repeating_assistant("Done").await;
+    let codex_home = TempDir::new()?;
+    create_config_toml_with_default_thread_mode(codex_home.path(), &server.uri())?;
+
+    let workspace = TempDir::new()?;
+    init_git_repo(workspace.path())?;
+    let original_head = git_stdout_trimmed(workspace.path(), &["rev-parse", "HEAD"])?;
+
+    let mut mcp = McpProcess::new(codex_home.path()).await?;
+    timeout(DEFAULT_READ_TIMEOUT, mcp.initialize()).await??;
+
+    let req_id = mcp
+        .send_thread_start_request(ThreadStartParams {
+            cwd: Some(workspace.path().to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .await?;
+    let resp: JSONRPCResponse = timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_response_message(RequestId::Integer(req_id)),
+    )
+    .await??;
+    let ThreadStartResponse { cwd, .. } = to_response::<ThreadStartResponse>(resp)?;
+
+    assert_ne!(cwd, workspace.path());
+    let canonical_worktrees_root = std::fs::canonicalize(codex_home.path().join("worktrees"))?;
+    let canonical_thread_cwd = std::fs::canonicalize(&cwd)?;
+    assert!(canonical_thread_cwd.starts_with(canonical_worktrees_root));
+    assert!(cwd.exists(), "worktree path should exist");
+    assert_eq!(
+        git_stdout_trimmed(&cwd, &["rev-parse", "HEAD"])?,
+        original_head,
+        "worktree should be checked out at the same commit as the source repo",
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn thread_start_ephemeral_remains_pathless() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
@@ -295,6 +336,33 @@ stream_max_retries = 0
     )
 }
 
+fn create_config_toml_with_default_thread_mode(
+    codex_home: &Path,
+    server_uri: &str,
+) -> std::io::Result<()> {
+    let config_toml = codex_home.join("config.toml");
+    std::fs::write(
+        config_toml,
+        format!(
+            r#"
+model = "mock-model"
+approval_policy = "never"
+sandbox_mode = "read-only"
+default_thread_mode = "worktree"
+
+model_provider = "mock_provider"
+
+[model_providers.mock_provider]
+name = "Mock provider for test"
+base_url = "{server_uri}/v1"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+"#
+        ),
+    )
+}
+
 fn create_config_toml_with_required_broken_mcp(
     codex_home: &Path,
     server_uri: &str,
@@ -323,4 +391,40 @@ required = true
 "#
         ),
     )
+}
+
+fn init_git_repo(path: &Path) -> Result<()> {
+    git(path, &["init"])?;
+    git(path, &["config", "user.email", "codex-tests@example.com"])?;
+    git(path, &["config", "user.name", "Codex Tests"])?;
+    std::fs::write(path.join("README.md"), "hello\n")?;
+    git(path, &["add", "README.md"])?;
+    git(path, &["commit", "-m", "initial commit"])?;
+    Ok(())
+}
+
+fn git_stdout_trimmed(path: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git").args(args).current_dir(path).output()?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "git command failed in {}: git {}: {}",
+            path.display(),
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_string())
+}
+
+fn git(path: &Path, args: &[&str]) -> Result<()> {
+    let output = Command::new("git").args(args).current_dir(path).output()?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "git command failed in {}: git {}: {}",
+            path.display(),
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(())
 }

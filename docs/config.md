@@ -49,4 +49,14 @@ Plan preset. The string value `none` means "no reasoning" (an explicit Plan
 override), not "inherit the global default". There is currently no separate
 config value for "follow the global default in Plan mode".
 
+## Thread mode defaults
+
+`default_thread_mode` lets you set the preferred mode for newly created threads.
+Supported values are `local`, `worktree`, and `cloud`.
+
+When set to `worktree`, Codex will create a detached git worktree for each new
+thread started from a git checkout and use that worktree as the thread `cwd`.
+If the configured `cwd` is not inside a git repository, Codex falls back to the
+normal local `cwd`.
+
 Ctrl+C/Ctrl+D quitting uses a ~1 second double-press hint (`ctrl + c again to quit`).

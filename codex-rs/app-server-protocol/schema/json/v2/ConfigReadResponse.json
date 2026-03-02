@@ -200,6 +200,16 @@
             "null"
           ]
         },
+        "default_thread_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ThreadMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "developer_instructions": {
           "type": [
             "string",
@@ -684,6 +694,15 @@
         }
       },
       "type": "object"
+    },
+    "ThreadMode": {
+      "description": "Default mode used when creating new threads.",
+      "enum": [
+        "local",
+        "worktree",
+        "cloud"
+      ],
+      "type": "string"
     },
     "ToolsV2": {
       "properties": {

@@ -247,6 +247,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ForcedLoginMethod;
 use codex_protocol::config_types::Personality;
+use codex_protocol::config_types::ThreadMode;
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::dynamic_tools::DynamicToolSpec as CoreDynamicToolSpec;
 use codex_protocol::items::TurnItem;
@@ -289,6 +290,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::SystemTime;
+use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio::sync::broadcast;
 use tokio::sync::oneshot;
@@ -310,6 +312,7 @@ use crate::thread_state::ThreadStateManager;
 
 const THREAD_LIST_DEFAULT_LIMIT: usize = 25;
 const THREAD_LIST_MAX_LIMIT: usize = 100;
+const GIT_WORKTREE_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct ThreadListFilters {
     model_providers: Option<Vec<String>>,
@@ -1985,7 +1988,7 @@ impl CodexMessageProcessor {
         }
 
         let cloud_requirements = self.current_cloud_requirements();
-        let config = match derive_config_from_params(
+        let config = match derive_thread_start_config(
             &self.cli_overrides,
             Some(request_overrides),
             typesafe_overrides,
@@ -2114,7 +2117,7 @@ impl CodexMessageProcessor {
         service_name: Option<String>,
         experimental_raw_events: bool,
     ) {
-        let config = match derive_config_from_params(
+        let config = match derive_thread_start_config(
             &cli_overrides,
             config_overrides,
             typesafe_overrides,
@@ -7479,6 +7482,106 @@ async fn derive_config_from_params(
         .cloud_requirements(cloud_requirements.clone())
         .build()
         .await
+}
+
+async fn derive_thread_start_config(
+    cli_overrides: &[(String, TomlValue)],
+    request_overrides: Option<HashMap<String, serde_json::Value>>,
+    mut typesafe_overrides: ConfigOverrides,
+    cloud_requirements: &CloudRequirementsLoader,
+) -> std::io::Result<Config> {
+    let config = derive_config_from_params(
+        cli_overrides,
+        request_overrides.clone(),
+        typesafe_overrides.clone(),
+        cloud_requirements,
+    )
+    .await?;
+
+    let thread_mode = config.default_thread_mode.unwrap_or_default();
+    if thread_mode != ThreadMode::Worktree {
+        return Ok(config);
+    }
+
+    let Some(worktree_cwd) = maybe_create_git_worktree_for_thread(&config).await? else {
+        return Ok(config);
+    };
+    typesafe_overrides.cwd = Some(worktree_cwd);
+    derive_config_from_params(
+        cli_overrides,
+        request_overrides,
+        typesafe_overrides,
+        cloud_requirements,
+    )
+    .await
+}
+
+async fn maybe_create_git_worktree_for_thread(config: &Config) -> std::io::Result<Option<PathBuf>> {
+    let mut detect_repo_command = Command::new("git");
+    detect_repo_command
+        .arg("-C")
+        .arg(&config.cwd)
+        .arg("rev-parse")
+        .arg("--is-inside-work-tree");
+    let detect_repo_output = match tokio::time::timeout(
+        GIT_WORKTREE_COMMAND_TIMEOUT,
+        detect_repo_command.output(),
+    )
+    .await
+    {
+        Ok(Ok(output)) => output,
+        Ok(Err(err)) => {
+            warn!(
+                error = %err,
+                cwd = %config.cwd.display(),
+                "failed to detect git repository for thread worktree; using local cwd"
+            );
+            return Ok(None);
+        }
+        Err(_) => {
+            warn!(
+                cwd = %config.cwd.display(),
+                "timed out detecting git repository for thread worktree; using local cwd"
+            );
+            return Ok(None);
+        }
+    };
+    if !detect_repo_output.status.success() {
+        return Ok(None);
+    }
+
+    let worktrees_dir = config.codex_home.join("worktrees");
+    std::fs::create_dir_all(&worktrees_dir)?;
+    let worktree_cwd = worktrees_dir.join(Uuid::new_v4().to_string());
+    let mut add_worktree_command = Command::new("git");
+    add_worktree_command
+        .arg("-C")
+        .arg(&config.cwd)
+        .arg("worktree")
+        .arg("add")
+        .arg("--detach")
+        .arg(&worktree_cwd);
+    let add_worktree_output =
+        tokio::time::timeout(GIT_WORKTREE_COMMAND_TIMEOUT, add_worktree_command.output())
+            .await
+            .map_err(|_| {
+                IoError::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!(
+                        "timed out creating git worktree in {}",
+                        config.cwd.display()
+                    ),
+                )
+            })??;
+    if !add_worktree_output.status.success() {
+        let stderr = String::from_utf8_lossy(&add_worktree_output.stderr);
+        return Err(IoError::other(format!(
+            "failed to create git worktree from {}: {stderr}",
+            config.cwd.display()
+        )));
+    }
+
+    Ok(Some(worktree_cwd))
 }
 
 async fn derive_config_for_cwd(
