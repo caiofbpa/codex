@@ -144,8 +144,11 @@ impl RolloutReconstructionState {
         let undropped_user_turns = history.drop_last_n_user_turns(additional_user_turns);
         let has_older_hidden_history =
             self.replay_state.reverse_resume_index != self.source.start_index();
-        let must_resume_before_current_base =
-            history.raw_items().is_empty() && has_older_hidden_history;
+        let has_visible_user_turns = history
+            .raw_items()
+            .iter()
+            .any(crate::context_manager::is_user_turn_boundary);
+        let must_resume_before_current_base = !has_visible_user_turns && has_older_hidden_history;
 
         if !must_resume_before_current_base {
             let replay_state =

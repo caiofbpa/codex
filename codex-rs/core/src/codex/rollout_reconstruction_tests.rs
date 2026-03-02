@@ -170,7 +170,19 @@ async fn rollout_reconstruction_state_backtracks_before_rollout_suffix() {
         .expect("turn context should have turn_id");
     let older_user = user_message("older user");
     let older_assistant = assistant_message("older assistant");
-    let replacement_history = vec![user_message("compacted summary user")];
+    let replacement_prefix = ResponseItem::Message {
+        id: None,
+        role: "developer".to_string(),
+        content: vec![ContentItem::InputText {
+            text: "compaction prefix".to_string(),
+        }],
+        end_turn: None,
+        phase: None,
+    };
+    let replacement_history = vec![
+        replacement_prefix.clone(),
+        user_message("compacted summary user"),
+    ];
     let latest_user = user_message("latest user");
     let latest_assistant = assistant_message("latest assistant");
     let rollout_items = vec![
@@ -258,7 +270,8 @@ async fn rollout_reconstruction_state_backtracks_before_rollout_suffix() {
     assert_eq!(
         reconstructed.history,
         vec![
-            replacement_history[0].clone(),
+            replacement_prefix,
+            replacement_history[1].clone(),
             latest_user.clone(),
             latest_assistant.clone()
         ]
